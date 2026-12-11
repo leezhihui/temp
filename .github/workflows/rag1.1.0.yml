@@ -1,0 +1,83 @@
+name: Download RAGFlow v1.1.0 Full Offline Bundle
+
+on:
+  workflow_dispatch: # 允许在 GitHub 网页端手动点击运行
+
+jobs:
+  pack-all-resources:
+    runs-on: ubuntu-latest
+    steps:
+      # 1. 清理虚拟磁盘空间（拉取多个 Docker 镜像需要较大磁盘）
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h
+
+      # 2. 克隆完整仓库（包含所有历史 Tag 配置文件和 docs 迁移指南）
+      - name: Clone RAGFlow Repository
+        run: |
+          git clone --tags https://github.com
+          cd ragflow
+          git checkout v1.1.0
+
+      # 3. 准备 Go 语言离线依赖 (vendor) 与原生编译库/DeepDoc 模型
+      - name: Setup Go & Download Runtime Deps
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Download Go Vendor, Native Libs and DeepDoc Models
+        run: |
+          cd ragflow
+          # 打包 Go 离线依赖包
+          go mod vendor
+          # 安装 uv 并运行官方脚本，自动下载 C++ 静态库和 DeepDoc/分词器资产
+          pip install uv
+          uv run tools/scripts/download_dev_deps.py
+          # 将 ~/ragflow-native-libs 移入打包目录方便带走
+          mv ~/ragflow-native-libs ./ragflow-native-libs
+
+      # 4. 准备前端离线依赖 (node_modules)
+      - name: Setup Node & Download Frontend Deps
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Frontend Dependencies
+        run: |
+          cd ragflow/web
+          npm install
+
+      # 5. 拉取过渡镜像 + 最终镜像 + v1.1.0 底座组件镜像并打包
+      - name: Pull and Save All Docker Images
+        run: |
+          mkdir -p offline-bundle
+          # 拉取过渡版本与目标主镜像
+          docker pull infiniflow/ragflow:v0.27.2
+          docker pull infiniflow/ragflow:v1.0.0-rc1
+          docker pull infiniflow/ragflow:v1.1.0
+
+          # 自动拉取 v1.1.0 docker-compose-base.yml 中的底座组件镜像（含 NATS、Kvrocks、MySQL、ES、MinIO 等）
+          cd ragflow/docker
+          docker compose --env-file .env -f docker-compose-base.yml pull
+          cd ../..
+
+          # 将本地拉取的所有镜像统一导出为单个 tar 包并压缩
+          ALL_IMAGES=$(docker images --format "{{.Repository}}:{{.Tag}}" | grep -v "<none>")
+          echo "Packing images: $ALL_IMAGES"
+          docker save $ALL_IMAGES | gzip > offline-bundle/ragflow_all_images.tar.gz
+
+      # 6. 打包源码、文档与所有离线开发依赖，并按 3GB 分卷（防止单文件过大无法上传）
+      - name: Archive Code, Deps and Split Bundle
+        run: |
+          tar -czf offline-bundle/ragflow_v1.1.0_source_and_deps.tar.gz ragflow
+          mkdir -p split-artifacts
+          tar -cf - offline-bundle | split -b 3G - split-artifacts/ragflow_offline_part_
+
+      # 7. 上传所有分卷产物供下载
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ragflow-v1.1.0-complete-offline-bundle
+          path: split-artifacts/ragflow_offline_part_*
+          retention-days: 7
