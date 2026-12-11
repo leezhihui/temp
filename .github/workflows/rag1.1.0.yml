@@ -13,12 +13,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
           df -h
 
-      # 2. 克隆完整仓库（已补全 /infiniflow/ragflow.git 路径）
-      - name: Clone RAGFlow Repository
-        run: |
-          git clone --tags https://github.com
-          cd ragflow
-          git checkout v1.1.0
+      # 2. 使用官方 Action 拉取完整仓库及所有 Tag（无需写 URL，防止网页截断）
+      - name: Checkout RAGFlow Repository
+        uses: actions/checkout@v4
+        with:
+          repository: infiniflow/ragflow
+          ref: v1.1.0
+          fetch-depth: 0
+          fetch-tags: true
+          path: ragflow
 
       # 3. 准备 Go 语言离线依赖 (vendor) 与原生编译库/DeepDoc 模型
       - name: Setup Go & Download Runtime Deps
